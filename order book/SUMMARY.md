@@ -9,6 +9,78 @@ ASan/UBSan-clean. 134/134 unit checks pass. A bot connects and trades end-to-end
 
 ---
 
+## Explain it to the team (plain English)
+
+**What we built: a tiny stock exchange for one tradable thing.** Bots send in buy
+and sell orders; our code stores them, matches buyers with sellers, and reports who
+traded with whom. That's it.
+
+### The core idea: an order book is two sorted queues
+
+Imagine two lines of people:
+
+- **Bids** — everyone who wants to *buy*, sorted with the **highest** price they'll
+  pay at the front.
+- **Asks** — everyone who wants to *sell*, sorted with the **lowest** price they'll
+  accept at the front.
+
+The front of each line is the **best price**. A trade happens when a new buyer is
+willing to pay at least what the best seller is asking (or vice-versa) — they
+"cross." We match at the price of the order that was *already resting* in the book
+(the "maker" gets their price; the newcomer "taker" crosses to it).
+
+Within the same price, it's **first-come-first-served** — whoever queued earliest
+gets filled first ("price-time priority").
+
+### The pieces, one line each
+
+| Piece | In one sentence |
+|-------|-----------------|
+| `Order` | One buy/sell request: who, side, price, quantity, timestamp. |
+| `PriceLevel` | The queue of orders all sitting at one price (a FIFO line). |
+| `OrderPool` | A reusable pile of `Order` slots so we don't constantly ask the OS for memory. |
+| `OrderBook` | The bids + asks for one instrument, and the matching logic. |
+| `Trade` | "X shares changed hands at price P between maker M and taker T." |
+| `ExecutionReport` | The personalised "you got filled" receipt sent to each bot. |
+| `FillDispatcher` | Turns each trade into two receipts (one per side) and tracks positions. |
+| `InstrumentRegistry` | Holds one `OrderBook` per instrument (one book per option). |
+| `Gateway` (demo) | The front door bots talk to; stamps IDs/timestamps and routes orders. |
+| `Participant` | The bot interface: gets market data + fill receipts, sends orders. |
+
+### What happens when a bot sends an order (the whole flow)
+
+1. A bot sends an order to the **Gateway** (bots never touch the book directly).
+2. The Gateway stamps a unique **ID** and a **timestamp**, then hands it to the
+   **OrderBook**.
+3. The book tries to **match** it against the opposite side:
+   - Crosses an existing order? → record a **Trade**, reduce both quantities.
+   - Anything left over and it's a normal limit order? → it **rests** in the book,
+     waiting for someone to trade with it later.
+   - Leftover on an "immediate" (IOC) order? → thrown away (it only takes what's
+     available right now).
+4. Each **Trade** goes to the **FillDispatcher**, which sends a **receipt** to both
+   the buyer and the seller and updates their running position (how long/short they
+   are).
+5. Bots can also **cancel** a resting order by its ID.
+
+### Two things we were careful about (worth saying out loud)
+
+- **Memory is conserved.** Every order slot we take from the pool eventually comes
+  back — nothing leaks, nothing gets freed twice. We test this and run with leak
+  detectors on, so we trust it.
+- **It's deterministic.** Same inputs always produce the exact same trades. That's
+  what lets us compare two strategies fairly (A/B testing) — any difference is the
+  strategy, not random luck.
+
+### How this connects to the Python side
+
+The Python quoting engine is the "brain" that decides prices; this C++ code is the
+"exchange" it trades on. The hand-off points already line up one-to-one
+(`MarketSnapshot` ≈ Python's `BookTop`, our order requests ≈ their `Quote`), so we
+can plug them together later without rewriting either side.
+
+---
+
 ## How to run
 
 ```bash
